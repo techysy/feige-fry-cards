@@ -7,7 +7,9 @@
 
 ## [Unreleased]
 
-（空）
+### Added
+
+- **战报内置发版卡**：会话收尾识别「刚完成发版」即把当轮战报替换为发版卡自动发进原路由群。识别四条件全中才触发：HEAD 提交命中发版模式（默认 `Chore: 发版 vX.Y.Z`，`FEIGE_RELEASE_COMMIT_PATTERN` 可覆盖）+ CHANGELOG.md 顶部版本节与其对齐 + 提交距今 ≤24h（`FEIGE_RELEASE_MAX_AGE`）+ 该版本未发过卡（`~/.feige-release-state.json` 去重）。卡内容全部来自仓库事实：CHANGELOG 节按 Added/Changed/Fixed/Deprecated/Removed/Security 映射分区（条目剥反引号与尖括号占位符）、git remote 推 Release/compare 链接与区间提交数、本轮战报统计并入灰页脚。skill 硬规则内置：schema 2.0、无 button/action、header 不带 emoji、链接走正文链接行；安装段不自动生成（Release 链接兜底）。目标路由含钉钉/Telegram 时不替换照发普通战报；`FEIGE_RELEASE_CARD=0` 关闭。
 
 ## [2.4.1] - 2026-11-28 — 🕊️ Dots Studio 图标改用小红书官方横线标识
 

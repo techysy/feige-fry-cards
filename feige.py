@@ -44,6 +44,13 @@ feishu-cardkit，都没有则明确报错（打码后）；钉钉/Telegram 显�
     FEIGE_LLM_MAX_CHARS                         总结目标字数，默认 400
     FEIGE_LLM_MIN_CHARS                         总结触发字数阈值，默认 300（0=只在超渠道上限才总结）
     FEIGE_SUMMARIZE                             0/false 显式关闭总结（即使已配 key）
+    FEIGE_RELEASE_CARD                          0/false 关闭「发版卡」内置识别（默认开：
+                                                会话收尾识别到刚完成发版，当轮战报替换为发版卡）
+    FEIGE_RELEASE_COMMIT_PATTERN                发版提交主题正则（默认 Chore: 发版 vX.Y.Z 系，
+                                                第 1 个捕获组为版本号）
+    FEIGE_RELEASE_MAX_AGE                       发版提交时效窗秒数（默认 86400，0 关闭时效窗）
+    FEIGE_RELEASE_STATE_FILE                    每版本只发一次的去重状态文件
+                                                （默认 ~/.feige-release-state.json）
 
 配置来源（优先级从高到低）：真实环境变量 > 插件 userConfig（落到环境变量）>
 设置文件 ~/.feige-settings.json（Studio 配置页写入，键名见 _SETTINGS_ENV）。
@@ -65,12 +72,14 @@ import hmac
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 # 主插件版本号单一来源：面板（webui.VERSION）从这里读，两份插件清单
@@ -130,6 +139,7 @@ _SETTINGS_ENV = {
     "FEIGE_RESUME_TIMEOUT": "resume_timeout_seconds",
     "FEIGE_SESSIONS_FILE": "sessions_file",
     "FEIGE_CLAUDE_PERMISSION_MODE": "claude_permission_mode",
+    "FEIGE_RELEASE_CARD": "release_card_enabled",
 }
 
 
@@ -1426,6 +1436,342 @@ def build_card(title: str, body: str, stats: dict | None = None,
     return card
 
 
+# ── 发版卡：识别发版场景，把当轮战报替换成 release-card ─────────────────────
+# 口径对齐 arch ~/.hermes/skills/productivity/release-card（SKILL.md 七条硬规则内置）：
+# 无 button/action、正文 markdown 无反引号与裸 <占位符>、header 不带 emoji、
+# 链接走正文链接行；内容全部来自仓库事实（HEAD 发版提交 + CHANGELOG 节 + git remote），
+# 不走 LLM 总结。识别放在后台 send 层：五宿主 adapter/mjs 都汇到 `feige.py send`，
+# 单点覆盖、git 与读文件不进 hook 前台（零阻塞不变量）。
+
+# 默认发版提交主题：Chore: 发版 v2.4.1 — …（也兼容 chore(x): release/bump vX.Y.Z）
+RELEASE_COMMIT_RE = re.compile(
+    r"^(?:chore|release)(?:\([^)]*\))?[:：]\s*(?:发版|发布|release|bump)\s*v?(\d+\.\d+\.\d+)",
+    re.I)
+RELEASE_WINDOW_SECONDS = 24 * 3600   # HEAD 发版提交距发送的时效窗（防陈旧 HEAD 误报）
+RELEASE_ITEM_CHARS = 200             # 单条变更条目字符上限
+RELEASE_MAX_ITEMS = 10               # 每分区条目数上限，超出折叠进「其余见 Release」
+
+# CHANGELOG 子节标题（Keep a Changelog，中英都认）→ 卡分区标题（按硬规则 emoji 进正文）
+RELEASE_SECTION_TITLES = {
+    "added": "✨ 新增", "新增": "✨ 新增",
+    "changed": "🔁 变更", "变更": "🔁 变更",
+    "deprecated": "⚠️ 即将废弃", "废弃": "⚠️ 即将废弃",
+    "removed": "❌ 移除", "移除": "❌ 移除",
+    "fixed": "🐛 修复", "修复": "🐛 修复",
+    "security": "🔒 安全", "安全": "🔒 安全",
+}
+RELEASE_SECTION_ORDER = ("added", "changed", "deprecated", "removed", "fixed", "security")
+
+_H2_SECTION_RE = re.compile(r"^##\s*\[([^\]]+)\]\s*-\s*(\d{4}-\d{2}-\d{2})(?:\s*[—–]\s*(.+))?\s*$")
+_H3_KIND_RE = re.compile(r"^###\s+(.+?)\s*$")
+_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_ANGLE_TAG_RE = re.compile(r"<[^<>\n]{1,120}>")
+_HEADER_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF☀-⛿✀-➿⬀-⯿️‍]")
+
+
+def release_card_enabled() -> bool:
+    """发版卡内置识别开关（FEIGE_RELEASE_CARD / 设置 release_card_enabled），默认开。"""
+    raw = _env("FEIGE_RELEASE_CARD").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def release_commit_pattern() -> re.Pattern:
+    """发版提交主题正则：FEIGE_RELEASE_COMMIT_PATTERN 覆盖（第 1 个捕获组 = 版本号）。"""
+    raw = _env("FEIGE_RELEASE_COMMIT_PATTERN").strip()
+    if raw:
+        try:
+            return re.compile(raw, re.I)
+        except re.error as exc:
+            log(f"FEIGE_RELEASE_COMMIT_PATTERN invalid ({exc}), fallback to default")
+    return RELEASE_COMMIT_RE
+
+
+def release_max_age_seconds() -> float:
+    raw = _env("FEIGE_RELEASE_MAX_AGE").strip()
+    if not raw:
+        return RELEASE_WINDOW_SECONDS
+    try:
+        return max(float(raw), 0.0)
+    except ValueError:
+        return RELEASE_WINDOW_SECONDS
+
+
+def release_state_path() -> str:
+    return _env("FEIGE_RELEASE_STATE_FILE") or str(Path.home() / ".feige-release-state.json")
+
+
+def release_sent_before(project: str, version: str) -> bool:
+    try:
+        data = json.loads(Path(release_state_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool(isinstance(data, dict) and data.get(f"{project}:{version}"))
+
+
+def mark_release_sent(project: str, version: str) -> None:
+    """发送成功后记一次「该版本已发过卡」；写失败顶多下轮重复识别，fail-open。"""
+    path = Path(release_state_path())
+    try:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data[f"{project}:{version}"] = {"sent_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as exc:
+        log(f"release state write failed (fail-open): {redact(exc)}")
+
+
+def sanitize_md(text: str) -> str:
+    """CHANGELOG 原文 → 可进 2.0 markdown 的文案。
+
+    反引号会被解析成 <code>（HTTP 400）、<占位符> 会被当 HTML 标签——先删整段
+    尖括号片段，残留的裸 < > 转全角；反引号直接剥掉（保留字符本身）。
+    """
+    t = (text or "").strip()
+    t = _ANGLE_TAG_RE.sub("", t)
+    t = t.replace("<", "＜").replace(">", "＞").replace("`", "")
+    return re.sub(r"[ \t]+", " ", t).strip()
+
+
+def strip_header_emoji(text: str) -> str:
+    """header title/subtitle 不带 emoji（硬规则），emoji 只进正文分区标题。"""
+    return re.sub(r"[ \t]+", " ", _HEADER_EMOJI_RE.sub("", text or "")).strip()
+
+
+def md(content: str) -> dict:
+    return {"tag": "markdown", "content": content}
+
+
+def hr() -> dict:
+    return {"tag": "hr"}
+
+
+def link_row(*pairs: tuple[str, str]) -> dict:
+    """正文链接行（skill 口径）：md('👉 [a](u)  ·  [b](u)')，不用 action/button。"""
+    return md("👉 " + "  ·  ".join(f"[{label}]({url})" for label, url in pairs))
+
+
+def parse_changelog(text: str) -> list[dict]:
+    """Keep a Changelog 的 `## [X.Y.Z] - 日期 — 主题` 节解析。
+
+    返回按文件顺序（最新在前）的节列表：{"version","date","theme","kinds":{小写子节标题:[条目]}}。
+    [Unreleased] 等非版本节不产卡；条目续行并入上一条。
+    """
+    sections: list[dict] = []
+    cur: dict | None = None
+    kind = ""
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("## "):
+            m = _H2_SECTION_RE.match(s)
+            ver = m.group(1).strip().lstrip("vV") if m else ""
+            if m and _SEMVER_RE.match(ver):
+                cur = {"version": ver, "date": m.group(2),
+                       "theme": (m.group(3) or "").strip(), "kinds": {}}
+                sections.append(cur)
+            else:
+                cur = None
+            kind = ""
+            continue
+        if cur is None or not s:
+            continue
+        if s.startswith("### "):
+            kind = _H3_KIND_RE.match(s).group(1).strip().lower()
+            cur["kinds"].setdefault(kind, [])
+            continue
+        if not kind:
+            continue
+        items = cur["kinds"][kind]
+        if s.startswith("#"):  # 不认识的标题打断当前子节
+            kind = ""
+        elif s.startswith(("- ", "* ", "• ")):
+            items.append(s[2:].strip())
+        elif items:
+            items[-1] += " " + s
+    return sections
+
+
+def _git(cwd: str, *args: str) -> str:
+    """尽力而为 git 调用：失败/超时返回空串（识别 fail-open，战报照旧）。"""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, *args],
+                              capture_output=True, timeout=10)
+        return proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"git failed in {cwd}: {redact(exc)}")
+        return ""
+
+
+def _github_repo_url(cwd: str) -> str:
+    """git remote origin → GitHub https URL；非 GitHub / 无 remote 返回空。"""
+    url = _git(cwd, "remote", "get-url", "origin")
+    m = re.search(r"github\.com[/:]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", url)
+    return f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def detect_release(cwd: str, project: str) -> dict | None:
+    """识别「会话刚完成一次发版」：四条全中才返回发版事实，缺一返回 None（战报照旧）。
+
+    ① HEAD 提交主题命中发版模式 → 版本号；② CHANGELOG.md 顶部第一个版本节与其一致
+    （双信号互证，防「提到发版」的普通会话误报）；③ 提交距今 ≤ 时效窗（防陈旧 HEAD
+    误报——发版后别的会话再收尾不该再报）；④ 该版本没发过卡（状态文件去重）。
+    """
+    cwd = (cwd or "").strip()
+    if not cwd or not release_card_enabled():
+        return None
+    head = _git(cwd, "log", "-1", "--format=%s%x00%cI")
+    if "\x00" not in head:
+        return None  # 非 git 仓库 / git 缺失 / 空历史
+    subject, _, committed = head.partition("\x00")
+    m = release_commit_pattern().match(subject.strip())
+    if not m:
+        return None
+    version = (m.group(1) if m.groups() else m.group(0)).strip().lstrip("vV")
+    try:
+        commit_dt = datetime.fromisoformat(committed.strip())
+    except ValueError:
+        return None
+    window = release_max_age_seconds()
+    if window > 0:
+        now = datetime.now(commit_dt.tzinfo) if commit_dt.tzinfo else datetime.now()
+        try:
+            if abs((now - commit_dt).total_seconds()) > window:
+                return None
+        except (OverflowError, OSError):
+            return None
+    try:
+        raw = (Path(cwd) / "CHANGELOG.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    sections = parse_changelog(raw)
+    if not sections or sections[0]["version"] != version:
+        return None
+    if release_sent_before(project, version):
+        return None
+    info = dict(sections[0])
+    info["version"] = version
+    info["project"] = project
+    info["prev"] = sections[1]["version"] if len(sections) > 1 else ""
+    info["repo_url"] = _github_repo_url(cwd)
+    count = _git(cwd, "rev-list", "--count", f"v{info['prev']}..HEAD") if info["prev"] else ""
+    info["commit_count"] = count if count.isdigit() else ""
+    return info
+
+
+def release_targets_feishu(project: str) -> bool:
+    """发版卡只有飞书两渠道有等价 2.0 结构：路由目标里出现钉钉/Telegram 就不替换。
+
+    无路由文件时看单渠道退化路径（pick_channel），钉钉/Telegram 照发普通战报。
+    """
+    doc = load_routes()
+    targets = resolve_routes(project, doc) if doc else []
+    if targets:
+        return all(str(t.get("channel") or "").startswith("feishu") for t in targets)
+    return pick_channel() in ("feishu-webhook", "feishu-cardkit", "")
+
+
+def _release_footer(info: dict, stats: dict | None) -> str:
+    parts: list[str] = []
+    parts.append(f"v{info['prev']} → v{info['version']}" if info.get("prev")
+                 else f"v{info['version']}")
+    if info.get("commit_count"):
+        parts.append(f"{info['commit_count']} 个提交")
+    st = stats or {}
+    for key, sym in (("thinking", "💭"), ("tools", "🔧"), ("tokens", "🎫"), ("elapsed", "⏱️")):
+        value = st.get(key)
+        if value in (None, "", 0):
+            continue
+        parts.append(f"{sym}{compact_count(value) if key == 'tokens' else value}")
+    parts.append("🕊️ 战报自动生成")
+    return " · ".join(parts)
+
+
+def build_release_card(info: dict, stats: dict | None = None) -> dict:
+    """发版事实 → schema 2.0 卡：CHANGELOG 节分区 + 正文链接行 + 灰页脚（战报统计并入）。
+
+    无按钮/action（2.0 会拒或降级）、header 不带 emoji、markdown 无反引号与裸尖括号；
+    安装段不自动生成（各项目安装形态差异大），Release 链接兜底。
+    """
+    version = info["version"]
+    project = info.get("project") or "项目"
+    title = f"{project} v{version} 发布"
+    theme = strip_header_emoji(sanitize_md(info.get("theme") or ""))
+
+    section_elems: list[dict] = []
+    for kind in RELEASE_SECTION_ORDER:
+        items = (info.get("kinds") or {}).get(kind) or []
+        if not items:
+            continue
+        lines = []
+        for raw in items[:RELEASE_MAX_ITEMS]:
+            text = sanitize_md(raw)
+            if text:
+                lines.append("- " + (text if len(text) <= RELEASE_ITEM_CHARS
+                                     else text[:RELEASE_ITEM_CHARS].rstrip() + " ……"))
+        omitted = len(items) - RELEASE_MAX_ITEMS
+        if omitted > 0:
+            lines.append(f"- ……其余 {omitted} 条见 Release 详情")
+        if lines:
+            if section_elems:
+                section_elems.append(hr())
+            section_elems.append(md(f"**{RELEASE_SECTION_TITLES[kind]}**\n" + "\n".join(lines)))
+    if not section_elems:  # 节里没有可识别子节：主题句兜底成一条
+        section_elems = [md(f"**✨ 本次发版**\n- {theme or '详见 Release 详情链接'}")]
+
+    link_elems: list[dict] = []
+    pairs = []
+    if info.get("repo_url"):
+        pairs.append(("Release 详情", f"{info['repo_url']}/releases/tag/v{version}"))
+        if info.get("prev"):
+            pairs.append(("代码对比", f"{info['repo_url']}/compare/v{info['prev']}...v{version}"))
+    if pairs:
+        link_elems = [hr(), link_row(*pairs)]
+
+    footer_elems = [md(f"<font color='grey'>{_release_footer(info, stats)}</font>")]
+
+    def _over(elems: list[dict]) -> bool:
+        card = {"body": {"elements": elems}}
+        return len(json.dumps(card, ensure_ascii=False).encode("utf-8")) > CARD_CARDKIT_SAFE_BYTES
+
+    while section_elems and _over(section_elems + link_elems + footer_elems):
+        section_elems.pop()  # 超预算从尾部分区开始裁，链接行与页脚保住
+    if _over(section_elems + link_elems + footer_elems):
+        section_elems = [md("**本次发版**\n…（内容过长已截断，详见 Release 详情链接）")]
+
+    header: dict = {"title": {"tag": "plain_text", "content": title}, "template": "blue"}
+    if theme:
+        header["subtitle"] = {"tag": "plain_text", "content": theme}
+    return {
+        "schema": "2.0",
+        "config": {"width_mode": "default", "update_multi": True,
+                   "locales": _LOCALES, "summary": {"content": title}},
+        "header": header,
+        "body": {"elements": section_elems + link_elems + footer_elems},
+    }
+
+
+def maybe_release_card(cwd: str, project: str,
+                       stats: dict | None = None) -> tuple[dict, str] | None:
+    """识别命中 → (发版卡, 版本号)；不命中/异常 → None（普通战报照发，fail-open）。"""
+    if not release_card_enabled():
+        return None
+    try:
+        info = detect_release(cwd, project)
+    except Exception as exc:  # 识别任何异常都不许影响战报本身
+        log(f"release detect failed (fail-open): {redact(exc)}")
+        return None
+    if not info:
+        return None
+    if not release_targets_feishu(project):
+        log("release detected but targets include non-feishu channel, keep normal report")
+        return None
+    return build_release_card(info, stats), info["version"]
+
+
 # ── 底层 HTTP ────────────────────────────────────────────────────────────────
 
 def _post_json(url: str, body: dict, headers: dict | None = None, timeout: float = 10) -> dict:
@@ -1894,7 +2240,8 @@ def send_report(title: str, body: str, stats: dict | None = None, status: str = 
                 host: str = "", session_id: str = "", cwd: str = "",
                 detail_body: str = "", tool_summary: str = "",
                 context_style: str = "",
-                panel_host_prefix: bool | None = None) -> tuple[bool, str]:
+                panel_host_prefix: bool | None = None,
+                prebuilt_card: dict | None = None) -> tuple[bool, str]:
     """统一发送入口，fail-open：任何异常只落日志，返回 (是否成功, 打码后的说明)。
 
     dry_run=True 只返回将发送的载荷 JSON 字符串，不发网络请求。
@@ -1943,7 +2290,8 @@ def send_report(title: str, body: str, stats: dict | None = None, status: str = 
             logo_key = resolve_vendor_logo_image_key(str(eff_stats.get("model") or ""), host=host)
 
         use_interactive = (channel == "feishu-cardkit" and status != "running"
-                           and interactive_enabled() and bool(host or session_id))
+                           and interactive_enabled() and bool(host or session_id)
+                           and prebuilt_card is None)  # 发版卡不带追问表单/快捷按钮
         ctx_id = ""
         resumable = False
         sess_mod = None
@@ -1974,7 +2322,7 @@ def send_report(title: str, body: str, stats: dict | None = None, status: str = 
                 ctx_id = ""
                 use_interactive = False
 
-        card = build_card(
+        card = prebuilt_card if prebuilt_card is not None else build_card(
             title, body, stats=eff_stats, status=status,
             allow_summarize=allow_sum,
             detail_body=detail_body,
@@ -2126,7 +2474,8 @@ def send_routed(title: str, body: str, stats: dict | None = None, status: str = 
                 doc: dict | None = None,
                 *,
                 host: str = "", session_id: str = "", cwd: str = "",
-                detail_body: str = "", tool_summary: str = "") -> tuple[bool, str]:
+                detail_body: str = "", tool_summary: str = "",
+                prebuilt_card: dict | None = None) -> tuple[bool, str]:
     """按路由 fanout：每个目标独立发送（单目标失败不影响其余），返回聚合结果。
 
     无路由文件 / 文件损坏 / 项目无匹配且无 "*" 兜底：退化为现有单渠道行为，
@@ -2143,7 +2492,8 @@ def send_routed(title: str, body: str, stats: dict | None = None, status: str = 
         if doc is not None:
             log(f"no route for project {project or '(none)'!r} (no \"*\" fallback), single-channel")
         return send_report(title, body, stats=stats, status=status, dry_run=dry_run,
-                           chat_id=project_chat_id(project) if project else "", **extra)
+                           chat_id=project_chat_id(project) if project else "",
+                           prebuilt_card=prebuilt_card, **extra)
     results: list[tuple[bool, str]] = []
     for t in targets:
         channel = str(t.get("channel") or "").strip()
@@ -2166,7 +2516,7 @@ def send_routed(title: str, body: str, stats: dict | None = None, status: str = 
             chat_id=str(t.get("chat_id") or "") or (project_chat_id(project) if project else ""),
             webhook=str(t.get("webhook") or ""),
             token=str(t.get("token") or ""), secret=str(t.get("secret") or ""),
-            dry_run=dry_run, **extra)
+            dry_run=dry_run, prebuilt_card=prebuilt_card, **extra)
         results.append((ok, f"[{channel}] {detail}"))
     return all(ok for ok, _ in results), "\n".join(d for _, d in results)
 
@@ -2217,6 +2567,9 @@ def run_send(args: argparse.Namespace) -> int:
     带 --transcript 时先等 FEIGE_READ_BODY_DELAY（默认 1.5s）再重读转录取最新
     收尾正文——治宿主落盘滞后导致的「战报内容是上一轮」；重读失败（文件被
     轮转/解析不出）保持 hook 前台已提取的正文，照发不误（fail-open）。
+
+    status=ok 且 --cwd 指向的仓库命中发版识别（HEAD 发版提交 + CHANGELOG 版本
+    对齐 + 时效窗 + 每版本一次）时，当轮战报替换为发版卡（见 maybe_release_card）。
     """
     wait = args.debounce if args.debounce is not None else debounce_seconds()
     if args.debounce_key and wait > 0 and not args.dry_run:
@@ -2239,14 +2592,26 @@ def run_send(args: argparse.Namespace) -> int:
         "detail_body": getattr(args, "detail", "") or "",
         "tool_summary": getattr(args, "tool_summary", "") or "",
     }
+    # 发版卡内置识别：识别命中且目标渠道全是飞书系 → 当轮战报替换为发版卡；
+    # 识别失败/不命中一律 None（普通战报照发），绝不影响战报本身（fail-open）。
+    release_card = release_version = None
+    if (args.status == "ok" and (args.cwd or "").strip()
+            and (not args.channel or args.channel.startswith("feishu"))):
+        got = maybe_release_card(args.cwd, args.project, stats=stats)
+        if got:
+            release_card, release_version = got
+            log(f"release card: {args.project} v{release_version} (replaces normal report)")
     if args.route:
         ok, detail = send_routed(args.title, args.body, stats=stats,
                                  status=args.status, project=args.project,
-                                 dry_run=args.dry_run, **extra)
+                                 dry_run=args.dry_run, prebuilt_card=release_card, **extra)
     else:
         ok, detail = send_report(args.title, args.body, stats=stats, status=args.status,
                                  channel=args.channel, chat_id=args.chat_id,
-                                 webhook=args.webhook, dry_run=args.dry_run, **extra)
+                                 webhook=args.webhook, dry_run=args.dry_run,
+                                 prebuilt_card=release_card, **extra)
+    if release_card is not None and ok and not args.dry_run:
+        mark_release_sent(args.project, release_version)
     print(detail if args.dry_run else (f"✅ {detail}" if ok else f"❌ {detail}"))
     return 0 if ok else 1
 
@@ -2366,7 +2731,7 @@ def _build_parser() -> argparse.ArgumentParser:
                            "（治宿主落盘滞后导致的战报落后一轮），重读失败保持 --body")
     send.add_argument("--host", default="", help="宿主标识（claude-code / codex / zcode / kimi-code / antigravity）")
     send.add_argument("--session-id", default="", help="宿主原生会话 ID（仅存本地安全映射，不上卡）")
-    send.add_argument("--cwd", default="", help="会话工作目录（仅存本地安全映射，不上卡）")
+    send.add_argument("--cwd", default="", help="会话工作目录（存本地安全映射；status=ok 时也用于发版卡识别）")
     send.add_argument("--detail", default="", help="折叠面板承载的详细正文/原文摘录")
     send.add_argument("--tool-summary", default="", help="折叠面板承载的工具调用摘要")
 
