@@ -191,10 +191,12 @@ details.warn-fold[open]>summary .fold-caret{transform:rotate(180deg)}
 details.warn-fold .warn-body{margin-top:8px;padding-top:8px;
   border-top:1px solid color-mix(in srgb,var(--warn-c) 22%,transparent)}
 @media (min-width:1420px){.warn-line{white-space:normal;overflow:visible}}
-/* 宽屏有整页余量，说明不再折叠，直接摊开 */
+/* 宽屏直接显示正文。收起的 <details> 正文由浏览器经 ::details-content 隐藏，
+   只给子元素写 display:block 显示不出来（整条只剩空框），两条都要写。 */
 @media (min-width:1420px){
   details.warn-fold>summary{display:none}
   details.warn-fold .warn-body{margin-top:0;padding-top:0;border-top:none}
+  details.warn-fold:not([open])::details-content{content-visibility:visible}
   details.warn-fold:not([open]) .warn-body{display:block}}
 
 pre{background:var(--surface-2);border:1px solid var(--border-subtle);border-radius:10px;

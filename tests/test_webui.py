@@ -88,6 +88,13 @@ class WebuiPagesTest(unittest.TestCase):
         self.assertIn("@media (min-width:1420px){.warn-line{white-space:normal;overflow:visible}}", rendered)
         self.assertEqual(rendered.count("class=\"warn-line\""), 2)
 
+    def test_wide_banner_exposes_closed_details_content(self):
+        # 隐藏 summary 后，宽屏必须显式显示 details 的伪元素，不能只设置子元素 display。
+        self.assertIn(
+            "details.warn-fold:not([open])::details-content{content-visibility:visible}",
+            webui.page_studio().decode("utf-8"),
+        )
+
     def test_studio_home_has_no_duplicate_routes_card(self):
         # 群路由有独立页签，主页底部不再重复挂入口卡
         rendered = webui.page_studio().decode("utf-8")
