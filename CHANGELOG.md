@@ -7,9 +7,18 @@
 
 ## [Unreleased]
 
+（空）
+
+## [2.5.0] - 2026-12-10 — 🕊️ 战报内置发版卡 + Studio GitHub 入口
+
 ### Added
 
 - **战报内置发版卡**：会话收尾识别「刚完成发版」即把当轮战报替换为发版卡自动发进原路由群。识别四条件全中才触发：HEAD 提交命中发版模式（默认 `Chore: 发版 vX.Y.Z`，`FEIGE_RELEASE_COMMIT_PATTERN` 可覆盖）+ CHANGELOG.md 顶部版本节与其对齐 + 提交距今 ≤24h（`FEIGE_RELEASE_MAX_AGE`）+ 该版本未发过卡（`~/.feige-release-state.json` 去重）。卡内容全部来自仓库事实：CHANGELOG 节按 Added/Changed/Fixed/Deprecated/Removed/Security 映射分区（条目剥反引号与尖括号占位符）、git remote 推 Release/compare 链接与区间提交数、本轮战报统计并入灰页脚。skill 硬规则内置：schema 2.0、无 button/action、header 不带 emoji、链接走正文链接行；安装段不自动生成（Release 链接兜底）。目标路由含钉钉/Telegram 时不替换照发普通战报；`FEIGE_RELEASE_CARD=0` 关闭。
+- **Studio 页头右上角加 GitHub 仓库入口**：feige Studio 页头在主题切换钮左侧新增 GitHub 标识（实心 16px，`currentColor` 随亮/暗主题变色），新标签页打开 `techysy/feige-fry-cards`（`rel="noopener noreferrer"`），与 fry-cards Studio 同款；纯静态链接，不发任何请求。新增 1 例测试锁住链接与位置。
+
+### Fixed
+
+- **宽屏下收起的提示条只剩空框**：≥1420px 时提示条（`details.warn-fold`）直接摊开正文，但收起的 `<details>` 正文由浏览器经 `::details-content` 伪元素隐藏，只给子元素写 `display:block` 显示不出来，整条只剩空框；补上 `details.warn-fold:not([open])::details-content{content-visibility:visible}`，并加测试锁住。
 
 ## [2.4.1] - 2026-11-28 — 🕊️ Dots Studio 图标改用小红书官方横线标识
 
@@ -397,7 +406,8 @@
 - 联调排错指南：230002 与 `setx` 陈旧环境变量坑（`de97166`）
 - 快速开始、使用指南目录锚链、家族表格绝对链接（`7b4945a` `a6878d4` `f3b6bff`）
 
-[Unreleased]: https://github.com/techysy/feige-fry-cards/compare/v2.4.1...HEAD
+[Unreleased]: https://github.com/techysy/feige-fry-cards/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/techysy/feige-fry-cards/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/techysy/feige-fry-cards/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/techysy/feige-fry-cards/compare/v2.3.2...v2.4.0
 [2.3.2]: https://github.com/techysy/feige-fry-cards/compare/v2.3.1...v2.3.2
