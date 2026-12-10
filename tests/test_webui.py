@@ -29,6 +29,14 @@ class WebuiPagesTest(unittest.TestCase):
         self.assertIn("&lt;title&gt;", rendered)
         self.assertIn("<b>generated markup</b>", rendered)
 
+    def test_header_links_to_github_repo(self):
+        # 页头右上角：主题切换钮左侧的 GitHub 仓库入口（外链必须带 rel=noopener）
+        rendered = webui.page("配置", "").decode("utf-8")
+        self.assertIn('href="https://github.com/techysy/feige-fry-cards"', rendered)
+        self.assertIn('rel="noopener noreferrer"', rendered)
+        self.assertLess(rendered.index("github.com/techysy/feige-fry-cards"),
+                        rendered.index('id="btn-theme"'))
+
     def test_channel_status_exposes_only_booleans(self):
         with mock.patch.object(webui.feige, "webhook_url", return_value="https://secret.invalid/key"), \
                 mock.patch.object(webui.feige, "_env", side_effect=lambda name, *aliases: {
