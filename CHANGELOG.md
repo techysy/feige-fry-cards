@@ -7,7 +7,9 @@
 
 ## [Unreleased]
 
-（空）
+### Docs
+
+- **README 架构图重画**：`assets/architecture-light.svg` / `assets/architecture.svg` 按现状重画——触发入口由四个宿主补齐为六个（新增 Antigravity CLI、Mirasim），核心引擎补上正文 LLM 总结与发版卡识别，两侧新增 feige Studio 设置页与交互式卡片无头续跑（飞书长连接 `card.action.trigger` 回到宿主）；沿用原图的配色与亮/暗两版。
 
 ## [2.5.0] - 2026-12-10 — 🕊️ 战报内置发版卡 + Studio GitHub 入口
 
