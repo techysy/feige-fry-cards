@@ -84,7 +84,12 @@ python feige.py send \
   --dry-run
 
 # 3. 去掉 --dry-run 即刻向目标群发卡
+
+# 4. 发送独立图片到指定目标群（不支持直接传 SVG，需先转为 PNG/JPEG 等位图）
+python feige.py send-image --image report.png --chat-key daily_report_chat_id__10router --dry-run
 ```
+
+> 独立发图目标群可在 feige Studio「渠道 → 独立发图目标群」中自由增删任意键名（存入 `~/.feige-settings.json` 的 `image_chat_targets`），与普通 Stop Hook 默认战报完全隔离，缺失时不会回落默认群。
 
 ### 方式二：打开 feige Studio 设置页（推荐）
 

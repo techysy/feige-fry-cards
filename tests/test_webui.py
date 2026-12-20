@@ -500,15 +500,15 @@ class ContextStyleStudioTest(unittest.TestCase):
         page = webui.page_studio().decode("utf-8")
         self.assertIn("ch-menu", page)
         self.assertIn("具体设置", page)
-        # 三个渠道各一行菜单 + 各自弹窗，主页不再内联铺开钉钉/Telegram 表单；
-        # 「面板设置」收进弹窗后也占一行，长连接实况再占一行，所以是 5 行。
-        self.assertEqual(page.count("class='ch-row'"), 5)
-        for did in ("modal-feishu", "modal-dingtalk", "modal-telegram", "modal-panel"):
+        # 三个渠道各一行菜单 + 独立发图目标群一行 + 「面板设置」一行 + 长连接实况一行 = 6 行。
+        self.assertEqual(page.count("class='ch-row'"), 6)
+        for did in ("modal-feishu", "modal-dingtalk", "modal-telegram", "modal-image-targets", "modal-panel"):
             self.assertIn(f"id='{did}'", page)
         self.assertIn("<dialog class='feige-modal'", page)
         # 弹窗内表单仍能独立保存（白名单卡片键没丢）
         self.assertIn("name='form' value='dingtalk'", page)
         self.assertIn("name='form' value='telegram'", page)
+        self.assertIn("name='form' value='image_targets'", page)
         self.assertIn("name='form' value='panel'", page)
 
     def test_modal_css_seals_both_open_paths(self):

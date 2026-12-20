@@ -85,7 +85,7 @@ from pathlib import Path
 # 主插件版本号单一来源：面板（webui.VERSION）从这里读，两份插件清单
 # （.claude-plugin / .zcode-plugin 的 plugin.json + marketplace.json）同步一致，
 # 由测试锁住防漂移。
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 DEFAULT_BASE_URL = "https://open.feishu.cn"
 STREAMING_ELEMENT_ID = "streaming_content"  # 流式正文元素 id（家族固定口径）
@@ -1942,8 +1942,19 @@ def _logo_cache_path() -> Path:
     return Path(os.environ.get("FEIGE_LOGO_CACHE_FILE") or (Path.home() / ".feige-logo-cache.json"))
 
 
-def upload_image_bytes(data: bytes, filename: str = "logo.png") -> str:
-    """上传本地 PNG 图片到飞书换取 image_key（纯标准库 multipart/form-data）。"""
+_IMAGE_CONTENT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+
+def upload_image_bytes(data: bytes, filename: str = "logo.png",
+                       content_type: str = "image/png") -> str:
+    """上传本地图片到飞书换取 image_key（纯标准库 multipart/form-data）。"""
     boundary = f"----feige{int(time.time() * 1000)}{os.getpid()}"
     crlf = b"\r\n"
     parts = [
@@ -1953,7 +1964,7 @@ def upload_image_bytes(data: bytes, filename: str = "logo.png") -> str:
         b"message",
         b"--" + boundary.encode("ascii"),
         f'Content-Disposition: form-data; name="image"; filename="{filename}"'.encode("utf-8"),
-        b"Content-Type: image/png",
+        f"Content-Type: {content_type}".encode("ascii"),
         b"",
         data,
         b"--" + boundary.encode("ascii") + b"--",
@@ -2096,6 +2107,104 @@ def send_card(card_id: str, chat_id: str = "", reply_to_message_id: str = "") ->
         raise RuntimeError(f"send card failed: code={r.get('code')} msg={redact(r.get('msg', ''))}")
     mid = (r.get("data") or {}).get("message_id", "")
     return f"sent (message_id: {mid})" if mid else "sent"
+
+
+def send_image_message(image_key: str, chat_id: str = "", reply_to_message_id: str = "") -> str:
+    """按 image_key 发送独立图片消息到飞书群（或回复原消息）。"""
+    content = {"image_key": image_key}
+    if reply_to_message_id:
+        r = call_app_api("POST", f"/im/v1/messages/{reply_to_message_id}/reply",
+                         {"msg_type": "image",
+                          "content": json.dumps(content, ensure_ascii=False)})
+    else:
+        chat = chat_id or default_chat_id()
+        if not chat:
+            raise RuntimeError("no chat_id: pass --chat-id or set FEISHU_NOTIFY_CHAT_ID (oc_xxx)")
+        r = call_app_api("POST", "/im/v1/messages?receive_id_type=chat_id",
+                         {"receive_id": chat, "msg_type": "image",
+                          "content": json.dumps(content, ensure_ascii=False)})
+    if r.get("code") != 0:
+        raise RuntimeError(f"send image failed: code={r.get('code')} msg={redact(r.get('msg', ''))}")
+    mid = (r.get("data") or {}).get("message_id", "")
+    return f"sent (message_id: {mid})" if mid else "sent"
+
+
+_IMAGE_CHAT_TARGETS_KEY = "image_chat_targets"
+
+
+def resolve_image_chat_id(chat_key: str) -> str:
+    """读取独立发图目标群（`send-image --chat-key` 专用，不回落默认群或普通战报群）。
+
+    优先级：设置文件 `image_chat_targets[chat_key]` > 顶层 `settings[chat_key]`（向后兼容
+    历史独立键如 `daily_report_chat_id__10router`）。禁止把仅用于独立发图的群放进
+    `feishu_chat_id__*`，以免 Stop Hook 战报误发。
+    """
+    key_name = (chat_key or "").strip()
+    if not key_name:
+        return ""
+    settings = load_settings()
+    targets = settings.get(_IMAGE_CHAT_TARGETS_KEY)
+    if isinstance(targets, dict):
+        val = str(targets.get(key_name) or "").strip()
+        if val:
+            return val
+    return str(settings.get(key_name) or "").strip()
+
+
+def send_feishu_image(image_path: str, chat_id: str = "", project: str = "",
+                      dry_run: bool = False,
+                      reply_to_message_id: str = "",
+                      chat_key: str = "") -> tuple[bool, str]:
+    """上传本地位图（PNG/JPEG/WEBP/GIF/BMP）并发往飞书群，fail-open。
+
+    飞书图片消息不支持直接发 SVG，调用方需先将 SVG 转为 PNG 等位图格式。
+    目标群优先级：显式 chat_id > chat_key（从 image_chat_targets 或顶层独立键读取，
+    缺失不回落默认群，避免误收默认战报）> project_chat_id(project) > default_chat_id()。
+    """
+    path = Path(image_path)
+    if not path.is_file():
+        return False, f"image file not found: {path}"
+    ext = path.suffix.lower()
+    if ext == ".svg":
+        return False, "SVG is not supported by Feishu image messages; convert to PNG/JPEG first"
+    ctype = _IMAGE_CONTENT_TYPES.get(ext)
+    if not ctype:
+        supported = ", ".join(sorted(_IMAGE_CONTENT_TYPES))
+        return False, f"unsupported image format: {ext or '(none)'} (expect {supported})"
+    eff_chat = (chat_id or "").strip()
+    if not eff_chat and (chat_key or "").strip():
+        key_name = chat_key.strip()
+        eff_chat = resolve_image_chat_id(key_name)
+        if not eff_chat:
+            return False, f"settings key {key_name!r} is missing or empty (no fallback to default chat)"
+    elif not eff_chat:
+        eff_chat = project_chat_id(project) if project else default_chat_id()
+    if not reply_to_message_id and not eff_chat:
+        return False, "no chat_id: pass --chat-id, --chat-key, --project, or set FEISHU_NOTIFY_CHAT_ID"
+    masked_chat = (f"{eff_chat[:4]}...{eff_chat[-4:]}" if len(eff_chat) > 8 else "<set>") if eff_chat else ""
+    try:
+        data = path.read_bytes()
+        if not data:
+            return False, f"image file is empty: {path}"
+        if dry_run:
+            preview = {
+                "channel": "feishu-cardkit",
+                "msg_type": "image",
+                "image": path.name,
+                "content_type": ctype,
+                "size_bytes": len(data),
+                "project": project or "",
+                "chat_key": (chat_key or "").strip(),
+                "chat_id": masked_chat,
+            }
+            return True, json.dumps(preview, ensure_ascii=False, indent=2)
+        key = upload_image_bytes(data, filename=path.name, content_type=ctype)
+        detail = send_image_message(key, chat_id=eff_chat, reply_to_message_id=reply_to_message_id)
+        return True, detail
+    except Exception as exc:
+        detail = redact(exc)
+        log(f"send image failed: {detail}")
+        return False, detail
 
 
 def send_feishu_cardkit_detail(title: str, body: str, stats: dict | None = None,
@@ -2616,6 +2725,20 @@ def run_send(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def run_send_image(args: argparse.Namespace) -> int:
+    """执行一次 send-image（上传位图并以飞书图片消息发出）。"""
+    ok, detail = send_feishu_image(
+        args.image,
+        chat_id=args.chat_id,
+        project=args.project,
+        dry_run=args.dry_run,
+        reply_to_message_id=args.reply_to,
+        chat_key=args.chat_key,
+    )
+    print(detail if args.dry_run else (f"✅ {detail}" if ok else f"❌ {detail}"))
+    return 0 if ok else 1
+
+
 _EMPTY_NOTE = "……（本轮无文本输出）"  # 与 adapters/common.body_for_card 占位符一致
 
 
@@ -2735,6 +2858,14 @@ def _build_parser() -> argparse.ArgumentParser:
     send.add_argument("--detail", default="", help="折叠面板承载的详细正文/原文摘录")
     send.add_argument("--tool-summary", default="", help="折叠面板承载的工具调用摘要")
 
+    send_img = sub.add_parser("send-image", help="上传位图（PNG/JPEG/WEBP 等）并发送飞书图片消息")
+    send_img.add_argument("--image", required=True, help="本地图片路径（不支持直接发 SVG）")
+    send_img.add_argument("--project", default="", help="项目名，用于读取 feishu_chat_id__<项目名>")
+    send_img.add_argument("--chat-key", default="", help="从 ~/.feige-settings.json 读取指定键作为目标群（缺失不回落默认群）")
+    send_img.add_argument("--chat-id", default="", help="显式覆盖目标群 oc_xxx")
+    send_img.add_argument("--reply-to", default="", help="回复指定 message_id（可选）")
+    send_img.add_argument("--dry-run", action="store_true", help="只打印脱敏元数据，不上传不发网")
+
     sub.add_parser("listen", help="前台运行飞书长连接（WebSocket）交互回调监听")
     return parser
 
@@ -2748,6 +2879,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     if args.command == "send":
         return run_send(args)
+    if args.command == "send-image":
+        return run_send_image(args)
     if args.command == "listen":
         import feige_interactive
         return feige_interactive.run_ws_listener_forever()

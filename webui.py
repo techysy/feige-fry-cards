@@ -459,6 +459,12 @@ dialog.feige-modal .fm-close:hover{background:var(--active);color:var(--txt)}
   border-radius:10px;background:var(--surface-2)}
 .ch-row .ch-name{font-weight:600;display:inline-flex;align-items:center;gap:5px;min-width:0}
 .ch-row .ch-spacer{flex:1}
+.img-target-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 10px}
+.img-target-row{display:grid;grid-template-columns:1fr 1.25fr auto;gap:8px;align-items:center}
+.img-target-row input[type=text]{margin:0}
+.img-target-head{display:grid;grid-template-columns:1fr 1.25fr auto;gap:8px;font-size:11.5px;color:var(--text-3);margin-bottom:4px}
+.img-target-head span:last-child{width:52px}
+.img-target-del{width:52px;padding:6px 0}
 """
 
 # 主题在样式表加载前确定，避免暗色用户看到白闪（对齐 ImgMark 的 head 引导脚本）
@@ -945,6 +951,33 @@ function positionMenu(menu, btn){
     if(scrim) scrim.addEventListener('click', closeDialog);
   });
 })();
+
+// 「独立发图目标群」动态增删键值行
+(function(){
+  var list = document.getElementById('img-target-list');
+  var addBtn = document.getElementById('img-target-add');
+  if(!list || !addBtn) return;
+  function bindDel(row){
+    var del = row.querySelector('.img-target-del');
+    if(del) del.addEventListener('click', function(){
+      row.remove();
+      var form = list.closest('form');
+      if(form) form.dispatchEvent(new Event('input', {bubbles:true}));
+    });
+  }
+  list.querySelectorAll('.img-target-row').forEach(bindDel);
+  addBtn.addEventListener('click', function(){
+    var row = document.createElement('div');
+    row.className = 'img-target-row';
+    row.innerHTML = "<input type='text' name='img_target_key' placeholder='例如 daily_report_chat_id__10router'>"
+      + "<input type='text' name='img_target_chat' placeholder='oc_…'>"
+      + "<button type='button' class='tiny img-target-del'>删除</button>";
+    list.appendChild(row);
+    bindDel(row);
+    var inp = row.querySelector('input');
+    if(inp) inp.focus();
+  });
+})();
 </script>"""
 
 # ── SVG 图标集（对齐 ImgMark / CreditDaddy：使用标准规范线性矢量图标，减少 Emoji） ──────
@@ -972,6 +1005,7 @@ ICONS = {
     "lock": _svg_icon('<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
     # 面板与展示：面板分栏 + 字段行（与「渠道」菜单行同款图标位）
     "panel": _svg_icon('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M13 8h4"/><path d="M13 12h4"/><path d="M13 16h4"/>'),
+    "image": _svg_icon('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'),
     # 页头右上角的 GitHub 仓库入口：实心标识（线性图标集里唯一的填充图形），与 fry-cards Studio 同款
     "github": ('<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">'
                '<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>'),
@@ -1406,9 +1440,35 @@ def page_studio(msg: str = "", err: str = "") -> bytes:
         + _field("feishu_base_url", "飞书域名", feige.DEFAULT_BASE_URL, "Lark 国际版填 open.larksuite.com")
         # 每群一个接收群：键名 feishu_chat_id__<项目名>，项目名必须与路由标签逐字一致
         + _field("feishu_chat_id__10router", "10Router 群 chat_id（按项目覆盖）", "oc_…",
-                 "键名 feishu_chat_id__<项目名>：留空沿用默认群")
+                 "键名 feishu_chat_id__<项目名>：留空沿用默认群；填写会把该项目普通战报也发往该群（仅发图请用「独立发图目标群」）")
         + webhook_fold
         + _save_btn("feishu", preview_btn=True) + "</form>"
+    )
+    img_targets = _collect_image_targets(feige.load_settings())
+    img_rows_html = "".join(
+        "<div class='img-target-row'>"
+        f"<input type='text' name='img_target_key' value='{esc(k)}' placeholder='例如 daily_report_chat_id__10router'>"
+        f"<input type='text' name='img_target_chat' value='{esc(v)}' placeholder='oc_…'>"
+        "<button type='button' class='tiny img-target-del'>删除</button>"
+        "</div>"
+        for k, v in img_targets.items()
+    )
+    if not img_rows_html:
+        img_rows_html = (
+            "<div class='img-target-row'>"
+            "<input type='text' name='img_target_key' placeholder='例如 daily_report_chat_id__10router'>"
+            "<input type='text' name='img_target_chat' placeholder='oc_…'>"
+            "<button type='button' class='tiny img-target-del'>删除</button>"
+            "</div>"
+        )
+    image_targets_detail = (
+        "<form method='post' action='/settings'>"
+        + _hint("用于定时任务等场景单独调用 <code>feige.py send-image --chat-key &lt;键名&gt; --image &lt;png&gt;</code>；"
+                "不会接收普通 Stop Hook 默认战报。保存时自动把旧顶层 <code>daily_report_chat_id__*</code> 迁入 <code>image_chat_targets</code>。", raw=True)
+        + "<div class='img-target-head'><span>键名（--chat-key）</span><span>飞书群 chat_id（oc_…）</span><span></span></div>"
+        + f"<div id='img-target-list' class='img-target-list'>{img_rows_html}</div>"
+        + "<div style='margin:0 0 10px'><button type='button' id='img-target-add' class='tiny'>＋ 添加目标群</button></div>"
+        + _save_btn("image_targets") + "</form>"
     )
     dingtalk_detail = (
         "<form method='post' action='/settings'>"
@@ -1433,10 +1493,13 @@ def page_studio(msg: str = "", err: str = "") -> bytes:
                   "modal-dingtalk", "markdown 消息")
         + _ch_row(ICONS["telegram"], "Telegram 渠道", bool(st_ch.get("telegram")),
                   "modal-telegram", "纯文本")
+        + _ch_row(ICONS["image"], "独立发图目标群", bool(img_targets),
+                  "modal-image-targets", "send-image 专用，不收默认战报")
         + "</div>"
         + _modal("modal-feishu", "飞书渠道 · 凭据", ICONS["feishu"], feishu_detail)
         + _modal("modal-dingtalk", "钉钉渠道", ICONS["dingtalk"], dingtalk_detail)
         + _modal("modal-telegram", "Telegram 渠道", ICONS["telegram"], telegram_detail)
+        + _modal("modal-image-targets", "独立发图目标群 · send-image", ICONS["image"], image_targets_detail)
         + "</div>"
     )
     # 「面板与展示」这组（图标/折叠/宿主前缀/上下文样式/面板头与脚注字段）原先和交互
@@ -1658,13 +1721,36 @@ _CARD_KEYS = {
     "llm": ["llm_api_key", "llm_base_url", "llm_model"],
     "llm_policy": ["llm_max_chars", "llm_min_chars"],
     "behavior": ["stats_scope", "debounce_seconds", "routes_file"],
+    "image_targets": [],
 }
 _BOOL_KEYS = {"feishu_interactive", "feishu_ws_enabled", "vendor_logo_enabled",
               "panel_expanded", "panel_host_prefix", "footer_enabled"}
 _FIELD_LIST_KEYS = {"footer_fields", "panel_fields"}
 _CARD_TITLES = {"feishu": "飞书渠道", "interactive": "交互与长连接", "dingtalk": "钉钉渠道",
                 "telegram": "Telegram", "llm": "总结凭据", "llm_policy": "总结策略",
-                "behavior": "行为开关", "panel": "面板设置"}
+                "behavior": "行为开关", "panel": "面板设置", "image_targets": "独立发图目标群"}
+
+_IMG_TARGET_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_IMG_TARGET_CHAT_RE = re.compile(r"^oc_[A-Za-z0-9]{10,64}$")
+_LEGACY_IMG_CHAT_PREFIX = "daily_report_chat_id__"
+
+
+def _collect_image_targets(settings: dict) -> dict[str, str]:
+    """合并读取 image_chat_targets 与旧顶层 daily_report_chat_id__* 独立发图目标群。"""
+    out: dict[str, str] = {}
+    raw = settings.get("image_chat_targets")
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            ks = str(k or "").strip()
+            vs = str(v or "").strip()
+            if ks and vs:
+                out[ks] = vs
+    for k, v in settings.items():
+        if isinstance(k, str) and k.startswith(_LEGACY_IMG_CHAT_PREFIX):
+            vs = str(v or "").strip()
+            if vs and k not in out:
+                out[k] = vs
+    return out
 
 
 def _set_text(form: dict, settings: dict, key: str) -> None:
@@ -1691,6 +1777,36 @@ def apply_settings_card(form: dict, settings: dict) -> str:
     card = (form.get("form") or [""])[0]
     if card not in _CARD_KEYS:
         return f"未知设置卡片：{card or '(空)'}"
+    if card == "image_targets":
+        raw_keys = form.get("img_target_key") or []
+        raw_chats = form.get("img_target_chat") or []
+        if len(raw_keys) != len(raw_chats):
+            return "独立发图目标群表单字段不对齐，请刷新页面后重试"
+        targets: dict[str, str] = {}
+        for idx, (rk, rc) in enumerate(zip(raw_keys, raw_chats), 1):
+            k = str(rk or "").strip()
+            c = str(rc or "").strip()
+            if not k and not c:
+                continue
+            if not k or not c:
+                return f"第 {idx} 行键名与 chat_id 需同时填写"
+            if not _IMG_TARGET_KEY_RE.fullmatch(k):
+                return f"第 {idx} 行键名不合法：{k}（仅限字母/数字/._-，1~64 位）"
+            if k == "feishu_chat_id" or k.startswith("feishu_chat_id__"):
+                return f"第 {idx} 行键名 {k} 会影响普通默认战报，请换用独立名称（如 daily_report_chat_id__xxx）"
+            if k in targets:
+                return f"存在重复键名：{k}"
+            if not _IMG_TARGET_CHAT_RE.fullmatch(c):
+                return f"第 {idx} 行群 chat_id 格式不合法（应为 oc_ 开头）"
+            targets[k] = c
+        if targets:
+            settings["image_chat_targets"] = targets
+        else:
+            settings.pop("image_chat_targets", None)
+        # 清理已迁入 image_chat_targets 的旧顶层独立键
+        for old_k in [k for k in list(settings) if isinstance(k, str) and k.startswith(_LEGACY_IMG_CHAT_PREFIX)]:
+            settings.pop(old_k, None)
+        return ""
     keys = list(_CARD_KEYS[card])
     # 兼容旧测试/直接调用：form=feishu 且附带任意交互键时顺带更新（普通凭据卡提交不会误清开关）
     if card == "feishu" and any(k in form for k in _INTERACTIVE_KEYS):
@@ -1784,7 +1900,11 @@ def apply_settings_card(form: dict, settings: dict) -> str:
 
 
 def handle_settings_post(body: bytes) -> bytes:
-    form = urllib.parse.parse_qs(body.decode("utf-8", "replace"))
+    raw = body.decode("utf-8", "replace")
+    form = urllib.parse.parse_qs(raw)
+    if (form.get("form") or [""])[0] == "image_targets":
+        # 键值列表允许用户中间留空半行：必须保留空 value 才能保证 key/chat 下标对齐
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
     settings = dict(feige.load_settings())  # 拷贝：load_settings 返回的是缓存对象，不能原地改
     err = apply_settings_card(form, settings)
     if err:

@@ -7,9 +7,21 @@
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-20 — 🕊️ 独立发图命令 `send-image` + Studio 独立发图目标群
+
+### Added
+
+- **飞书独立发图命令 `feige.py send-image`**：支持上传本地位图（PNG/JPEG/WEBP/GIF/BMP）并发出飞书 `msg_type: "image"` 消息（`--image`、`--project`、`--chat-key`、`--chat-id`、`--reply-to`、`--dry-run`），拒绝直接传 `.svg` 并提示先转位图；`--chat-key` 优先读取设置文件 `image_chat_targets[key]`（兼容顶层历史独立键如 `daily_report_chat_id__10router`），缺失时不回落默认群或普通战报群，彻底隔离定时发图与 Stop Hook 默认战报。`upload_image_bytes` 新增可选 `content_type` 参数（默认 `image/png`，兼容既有调用）。
+- **feige Studio「独立发图目标群」通用键值列表**：在「渠道」菜单新增「独立发图目标群」弹窗（`modal-image-targets`），支持自由增删任意键名与飞书群 `chat_id`（`oc_xxx`）；后端强校验键名/群 ID 格式、重复键、半空行与 `keep_blank_values=True` 下标对齐，并显式拒绝填入 `feishu_chat_id` / `feishu_chat_id__*`，同时自动将历史顶层 `daily_report_chat_id__*` 迁入 `image_chat_targets`。
+
+### Changed
+
+- **飞书渠道弹窗提示强化**：`feishu_chat_id__10router` 提示明确注明「填写会把该项目普通战报也发往该群（仅发图请用「独立发图目标群」）」。
+
 ### Docs
 
 - **README 架构图重画**：`assets/architecture-light.svg` / `assets/architecture.svg` 按现状重画——触发入口由四个宿主补齐为六个（新增 Antigravity CLI、Mirasim），核心引擎补上正文 LLM 总结与发版卡识别，两侧新增 feige Studio 设置页与交互式卡片无头续跑（飞书长连接 `card.action.trigger` 回到宿主）；沿用原图的配色与亮/暗两版。
+- **README 补充 `send-image` 与独立发图目标群用法说明**。
 
 ## [2.5.0] - 2026-12-10 — 🕊️ 战报内置发版卡 + Studio GitHub 入口
 
