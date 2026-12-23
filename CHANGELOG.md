@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **飞书图标改用飞书线框 SVG**：`webui.py` 的 `ICONS["feishu"]` 此前与 Telegram 同为纸飞机线条，现对齐 10Router / CreditDaddy 改用自绘飞书线框 SVG 图标（基于 IconPark Apache 2.0 `new-lark` 简化为纯描边，与 `ICONS["telegram"]` 纸飞机清晰区分）。
+
 ## [2.6.0] - 2026-12-20 — 🕊️ 独立发图命令 `send-image` + Studio 独立发图目标群
 
 ### Added

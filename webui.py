@@ -993,7 +993,8 @@ ICONS = {
     "status": _svg_icon('<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'),
     "routes": _svg_icon('<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>'),
     "adapters": _svg_icon('<path d="M12 2v6"/><path d="m19 13-4-4"/><path d="M10 20v-6"/><path d="m5 13 4-4"/><path d="M15 11a4 4 0 0 1-6 0"/>'),
-    "feishu": _svg_icon('<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>'),
+    # 飞书线框图标（对齐 10Router / CreditDaddy，基于 IconPark Apache 2.0 new-lark 简化为纯描边，与 Telegram 纸飞机区分）
+    "feishu": _svg_icon('<path d="M8.5 14.5c2 0 4-1.03 5.5-2.8C18 7 20.71 8.41 22 9c-2.75 1.5-1.75 5.81-5.5 9c-2.31 1.96-4.75 2.51-7 2.5c-3.24-.01-6.07-1.62-7.5-2.8V8.5"/><path d="M2 8.5c1.38 2 4.05 4.8 7 6.8c2.95 2 6.25 3 8.5 1.7"/><path d="M16.8 8.5c-.38-1.15-1.37-3.53-3-5h-8C7.61 5.34 11.5 8 13.5 12"/>'),
     "dingtalk": _svg_icon('<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>'),
     "telegram": _svg_icon('<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>'),
     "llm": _svg_icon('<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>'),
